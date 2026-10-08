@@ -1,6 +1,6 @@
 # Morphological Glossing
 
-This repository contains notebooks and resources for exploring morphological glossing data, analyzing grammatical annotations, and supporting experiments in automatic glossing.
+This repository contains notebooks and resources for exploring morphological glossing data, analyzing grammatical annotations, and supporting experiments in automatic glossing. A broader description of the project’s progress is available in the [report on Overleaf](https://www.overleaf.com/read/jbnhcfxynjbs#91bde9).
 
 ## Data Analysis
 
