@@ -1,3 +1,5 @@
 venv/*
 data/*
 figures/*
+runs/
+__pycache__/
