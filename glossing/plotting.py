@@ -1,4 +1,6 @@
 """Save learning curves without opening a graphical window."""
+from .metrics import CURVE_METRICS
+
 from matplotlib import colormaps
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
@@ -71,6 +73,7 @@ def save_experiment_plots(results, output_dir):
     axis.grid(alpha=0.2)
     axis.legend(loc="best")
     figure.savefig(output_dir / "acquisition_curve.png", dpi=160)
+    save_metric_acquisition_plots(results, output_dir)
 
     figure = Figure(figsize=(15, 4.5), layout="constrained")
     FigureCanvasAgg(figure)
@@ -97,3 +100,26 @@ def save_experiment_plots(results, output_dir):
                     bbox_to_anchor=(1.02, 1), fontsize="small")
     figure.suptitle("Learning curves across acquisition rounds")
     figure.savefig(output_dir / "learning_curves.png", dpi=160)
+
+
+def save_metric_acquisition_plots(results, output_dir):
+    """Plot every evaluation metric against both annotation-cost proxies."""
+    for budget, xlabel in (("selected_count", "Selected utterances (cumulative)"),
+                           ("selected_morphemes", "Selected morphemes (cumulative)")):
+        figure = Figure(figsize=(14, 11), layout="constrained")
+        FigureCanvasAgg(figure)
+        axes = figure.subplots(3, 3).flat
+        sizes = [report[budget] for report in results["rounds"]]
+        for axis, (metric, (title, higher_is_better)) in zip(axes, CURVE_METRICS.items()):
+            values = [report["dev_metrics"][metric] for report in results["rounds"]]
+            # NaNs leave gaps rather than joining across undefined subsets.
+            axis.plot(sizes, [float("nan") if v is None else v for v in values], marker="o")
+            upper = 2 if "brier" in metric else 1
+            axis.set(title=title, xlabel=xlabel, ylim=(0, upper),
+                     ylabel="Higher is better" if higher_is_better else "Lower is better")
+            axis.xaxis.set_major_locator(MaxNLocator(integer=True))
+            if upper == 1:
+                axis.yaxis.set_major_formatter(PercentFormatter(xmax=1))
+            axis.grid(alpha=0.2)
+        figure.suptitle("Dev metrics at each round's best grammatical-accuracy checkpoint")
+        figure.savefig(output_dir / f"acquisition_metrics_{budget}.png", dpi=160)

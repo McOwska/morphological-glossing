@@ -8,6 +8,7 @@ import random
 import torch
 
 from .data import LEX, build_vocab, read_examples
+from .metrics import ambiguous_forms, learning_curve_summary, summarize_predictions
 from .model import GlossTagger
 from .plotting import save_experiment_plots, save_training_plot
 from .selection import Candidate, STRATEGIES
@@ -28,37 +29,41 @@ def make_batch(examples, morpheme_vocab, label_vocab, device):
 
 
 @torch.no_grad()
-def evaluate(model, examples, morpheme_vocab, label_vocab, batch_size, device):
+def evaluate(model, examples, morpheme_vocab, label_vocab, batch_size, device,
+             ambiguous_morphemes=None):
     model.eval()
     labels = {i: label for label, i in label_vocab.items()}
-    correct = total = gram_correct = gram_total = unseen = 0
+    if ambiguous_morphemes is None:
+        ambiguous_morphemes = set()
     predictions = []
     for offset in range(0, len(examples), batch_size):
         batch = examples[offset:offset + batch_size]
         x, _, mask = make_batch(batch, morpheme_vocab, label_vocab, device)
-        for ex, path in zip(batch, model.predict(x, mask)):
-            predicted = [labels[t] for t in path]
-            predictions.append({"id": ex.id, "morphemes": ex.morphemes, "gold": ex.labels, "predicted": predicted})
-            for gold, pred in zip(ex.labels, predicted):
-                total += 1
-                correct += gold == pred
-                unseen += gold not in label_vocab
-                if gold != LEX:
-                    gram_total += 1
-                    gram_correct += gold == pred
-    return {
-        "accuracy": gram_correct / gram_total if gram_total else None,
-        "all_token_accuracy": correct / total,
-        "grammatical_correct": gram_correct, "grammatical_tokens": gram_total,
-        "all_correct": correct, "all_tokens": total, "unseen_label_tokens": unseen,
-    }, predictions
+        emissions = model(x, mask)
+        paths = model.crf.decode(emissions, mask)
+        marginals = model.crf.marginals(emissions, mask)
+        for b, (ex, path) in enumerate(zip(batch, paths)):
+            probabilities = marginals[b, :len(path)].double()
+            confidence = [probabilities[t, tag].item() for t, tag in enumerate(path)]
+            gold_probability = [probabilities[t, label_vocab[gold]].item() if gold in label_vocab else 0.0
+                                for t, gold in enumerate(ex.labels)]
+            brier = (probabilities.square().sum(1) + 1
+                     - 2 * torch.tensor(gold_probability, device=probabilities.device, dtype=probabilities.dtype)).tolist()
+            predictions.append({
+                "id": ex.id, "morphemes": ex.morphemes, "gold": ex.labels,
+                "predicted": [labels[tag] for tag in path], "confidence": confidence,
+                "gold_probability": gold_probability, "brier": brier,
+                "ambiguous": [m in ambiguous_morphemes for m in ex.morphemes],
+            })
+    return summarize_predictions(predictions, label_vocab), predictions
 
 
-def train_round(selected, dev, args, round_seed, checkpoint_path):
+def train_round(selected, dev, args, round_seed, checkpoint_path, ambiguous_morphemes=None):
     random.seed(round_seed)
     torch.manual_seed(round_seed)
     morpheme_vocab, label_vocab = build_vocab(selected)
     model = GlossTagger(len(morpheme_vocab), len(label_vocab), args.embedding_dim, args.hidden_size).to(args.device)
+    ambiguous_morphemes = set(ambiguous_morphemes or ())
     optimizer = torch.optim.Adam(model.parameters(), lr=args.learning_rate)
     rng = random.Random(round_seed)
     history, best_accuracy, best_state, best_epoch = [], -1.0, None, None
@@ -76,7 +81,8 @@ def train_round(selected, dev, args, round_seed, checkpoint_path):
             torch.nn.utils.clip_grad_norm_(model.parameters(), 5.0)
             optimizer.step()
             total_loss += loss.item() * len(batch)
-        metrics, _ = evaluate(model, dev, morpheme_vocab, label_vocab, args.batch_size, args.device)
+        metrics, _ = evaluate(model, dev, morpheme_vocab, label_vocab, args.batch_size, args.device,
+                              ambiguous_morphemes=ambiguous_morphemes)
         history.append({"epoch": epoch, "train_loss": total_loss / len(selected), **metrics})
         print(f"  epoch {epoch:02d}: loss={history[-1]['train_loss']:.4f} dev_accuracy={metrics['accuracy']:.4f}", flush=True)
         if metrics["accuracy"] > best_accuracy:
@@ -84,13 +90,15 @@ def train_round(selected, dev, args, round_seed, checkpoint_path):
             best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
     model.load_state_dict(best_state)
     model.eval()
-    metrics, predictions = evaluate(model, dev, morpheme_vocab, label_vocab, args.batch_size, args.device)
+    metrics, predictions = evaluate(model, dev, morpheme_vocab, label_vocab, args.batch_size, args.device,
+                              ambiguous_morphemes=ambiguous_morphemes)
     torch.save({
         "model_state": best_state,
         "model_config": {"num_morphemes": len(morpheme_vocab), "num_labels": len(label_vocab),
                          "embedding_dim": args.embedding_dim, "hidden_size": args.hidden_size},
         "morpheme_vocab": morpheme_vocab, "label_vocab": label_vocab,
         "selected_ids": [ex.id for ex in selected], "seed": round_seed,
+        "evaluation_ambiguous_morphemes": sorted(ambiguous_morphemes),
         "best_epoch": best_epoch, "dev_metrics": metrics,
     }, checkpoint_path)
     return model, morpheme_vocab, label_vocab, {"best_epoch": best_epoch, "dev_metrics": metrics, "history": history}, predictions
@@ -128,6 +136,7 @@ def run(args):
     args.output.mkdir(parents=True, exist_ok=True)
     torch.set_num_threads(args.threads)
     torch.use_deterministic_algorithms(True)
+    evaluation_ambiguity = ambiguous_forms(train)
     selector = STRATEGIES[args.strategy]()
     rng = random.Random(args.seed)
     remaining = {ex.id: ex for ex in train}
@@ -137,6 +146,10 @@ def run(args):
         "config": {k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()},
         "torch_version": str(torch.__version__),
         "data_sha256": {split: hashlib.sha256(path.read_bytes()).hexdigest() for split, path in [("train", args.train), ("dev", args.dev)]},
+        "evaluation": {"ambiguity_reference": "full_training_split_normalized_labels",
+                       "ambiguous_morphemes": sorted(evaluation_ambiguity),
+                       "macro_f1_labels": sorted({y for ex in dev for y in ex.labels}),
+                       "confidence": "CRF marginal of Viterbi-assigned label"},
         "train_utterances": len(train), "dev_utterances": len(dev), "rounds": [],
     }
     for round_index in range(args.rounds):
@@ -152,12 +165,14 @@ def run(args):
         round_dir.mkdir()
         print(f"Round {round_index}: {len(selected)} selected, {len(remaining)} remaining", flush=True)
         model, morpheme_vocab, label_vocab, report, predictions = train_round(
-            selected, dev, args, args.seed + round_index, round_dir / "best.pt")
+            selected, dev, args, args.seed + round_index, round_dir / "best.pt", evaluation_ambiguity)
         report.update({"round": round_index, "selected_count": len(selected), "remaining_count": len(remaining),
+                       "selected_morphemes": sum(len(ex.morphemes) for ex in selected),
                        "acquired_ids": acquired, "selected_ids": [ex.id for ex in selected]})
         write_json(round_dir / "metrics.json", report)
         write_json(round_dir / "dev_predictions.json", predictions)
         results["rounds"].append(report)
+        results["learning_curve_summary"] = learning_curve_summary(results["rounds"])
         write_json(args.output / "results.json", results)
         save_training_plot(report, round_dir / "training.png")
         save_experiment_plots(results, args.output)
