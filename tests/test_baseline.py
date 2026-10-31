@@ -87,12 +87,14 @@ class CRFTests(unittest.TestCase):
         self.assertEqual(metrics['accuracy'], 0.0)
         self.assertEqual(metrics['all_token_accuracy'], 0.5)
         self.assertEqual(metrics['unseen_label_tokens'], 1)
+        self.assertEqual(metrics['grammatical_brier_score'], 2.0)
+        self.assertEqual(metrics['grammatical_confidence_weighted_error'], 1.0)
 
     def test_two_rounds_checkpoint_and_reproducibility(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             train, dev = root / 'train', root / 'dev'
-            train.write_text('\n\n'.join(f'\\m a{i}-b\n\\g root-CM' for i in range(5)))
+            train.write_text('\n\n'.join(f'\\m {"b" if i == 0 else f"a{i}"}-b\n\\g root-CM' for i in range(5)))
             dev.write_text('\\m a0-b\n\\g root-CM\n')
             args = SimpleNamespace(train=train, dev=dev, output=root / 'run1', initial_size=2,
                                    acquisition_size=1, rounds=2, epochs=2, batch_size=2,
@@ -104,7 +106,15 @@ class CRFTests(unittest.TestCase):
             self.assertTrue(set(first['selected_ids']) < set(second['selected_ids']))
             self.assertFalse(set(first['acquired_ids']) & set(second['acquired_ids']))
             model, mv, lv = load_checkpoint(args.output / 'round_001/best.pt')
-            metrics, _ = evaluate(model, read_examples(dev), mv, lv, 2, 'cpu')
+            checkpoint = torch.load(args.output / 'round_001/best.pt', weights_only=True)
+            self.assertEqual(checkpoint['evaluation_ambiguous_morphemes'], ['b'])
+            metrics, predictions = evaluate(model, read_examples(dev), mv, lv, 2, 'cpu',
+                                            ambiguous_morphemes={'b'})
+            self.assertEqual(predictions[0]['ambiguous'], [False, True])
+            self.assertEqual(len(predictions[0]['confidence']), 2)
+            self.assertIn('learning_curve_summary', report)
+            for name in ('acquisition_metrics_selected_count.png', 'acquisition_metrics_selected_morphemes.png'):
+                self.assertTrue((args.output / name).is_file())
             self.assertEqual(metrics, second['dev_metrics'])
             args.output = root / 'run2'
             repeated = run(args)

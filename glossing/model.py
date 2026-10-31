@@ -28,6 +28,23 @@ class LinearChainCRF(nn.Module):
         return (self.log_partition(emissions, mask) - score).mean()
 
     @torch.no_grad()
+    def marginals(self, emissions, mask):
+        """Token posterior probabilities from log-space forward/backward; padding is zero."""
+        forward = [self.start + emissions[:, 0]]
+        for t in range(1, emissions.size(1)):
+            step = torch.logsumexp(forward[-1].unsqueeze(2) + self.transitions, dim=1) + emissions[:, t]
+            forward.append(torch.where(mask[:, t, None], step, forward[-1]))
+        backward = self.end.expand_as(forward[0])
+        log_z = torch.logsumexp(forward[-1] + self.end, dim=1)
+        posteriors = []
+        for t in range(emissions.size(1) - 1, -1, -1):
+            posteriors.append((forward[t] + backward - log_z[:, None]).exp())
+            if t:
+                step = torch.logsumexp(self.transitions + (emissions[:, t] + backward).unsqueeze(1), dim=2)
+                backward = torch.where(mask[:, t, None], step, backward)
+        return torch.stack(posteriors[::-1], dim=1).masked_fill(~mask[:, :, None], 0)
+
+    @torch.no_grad()
     def decode(self, emissions, mask):
         scores = self.start + emissions[:, 0]
         backpointers = []
