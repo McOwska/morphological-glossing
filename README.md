@@ -1,3 +1,5 @@
+[README.md of the project was generated using the GPT-6.1 Sol through Codex]
+
 # Morphological Glossing
 
 A morpheme-only baseline for grammatical glossing of Nyangbo data from SIGMORPHON 2023, with random data acquisition and retraining.
@@ -41,9 +43,6 @@ Run the baseline tests with:
 ```sh
 venv/bin/python -m unittest discover -s tests -v
 ```
-
-
-[README.md of the project was generated using the GPT-6.1 Sol through Codex]
 
 ## Evaluation metrics
 
