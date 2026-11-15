@@ -38,6 +38,10 @@ Plots update automatically after each round. Add future acquisition strategies i
 
 [data_analysis.ipynb](data_analysis.ipynb) explores label normalization, class distributions, and ambiguous morphemes. Outputs go to `data/classes/` and `figures/`. Project notes: [Overleaf report](https://www.overleaf.com/read/jbnhcfxynjbs#91bde9).
 
+[baseline_evaluation.ipynb](baseline_evaluation.ipynb) evaluates the saved `runs/random_100_full` baseline: per-round accuracy and macro-F1, ambiguous-morpheme accuracy, CRF confidence-weighted error, training plots, annotation-budget thresholds, and final dev errors by label. It includes learning curves and raw/normalized areas on both utterance and morpheme budgets. Macro-F1 averages over fixed gold-supported dev classes; grammatical F1 excludes `LEX` from the class average while retaining all positions in confusion counts. Saved checkpoints supply forward–backward marginals for confidence analysis, with predictions verified against the saved outputs. No retraining or test data is needed; tables and figures are exported to the run's `evaluation/` folder. Run it with the project virtual environment; it also uses pandas and IPython, as does the data-analysis notebook.
+
+[baseline_stability.ipynb](baseline_stability.ipynb) launches three full baseline repetitions with distinct random seeds recorded in a persistent manifest. Run all cells with the project virtual environment to train, evaluate all eight metrics, and compare individual learning curves, means, sample standard deviations, threshold budgets, and AULC on shared budget intervals. Defaults match `random_100_full`; completed runs are reused, partial runs are preserved, and logs, timings, and comparisons are saved under `runs/random_100_three_seeds/`. Three seeds provide an initial estimate of sensitivity, rather than proof of stability.
+
 Run the baseline tests with:
 
 ```sh
