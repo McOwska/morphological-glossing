@@ -153,7 +153,11 @@ class MorphologyCoverageSampling:
 
         def score(ex):
             types = set(ex.morphemes)
-            return sum(math.log1p(df[m]) / (1 + counts[m]) for m in sorted(types)) / max(1, len(types))
+            gain = sum(
+                math.log1p(df[m]) / (1 + counts[m])
+                for m in sorted(types)
+            )
+            return gain / math.sqrt(max(1, len(types)))
 
         acquired = []
         for _ in range(size):
@@ -164,9 +168,117 @@ class MorphologyCoverageSampling:
         return acquired
 
 
+class ContextualMorphologyCoverageSampling:
+    """Acquire utterances that introduce underrepresented morpheme contexts.
+
+    Uses only morpheme sequences, never gold labels.
+    Features include morpheme unigrams, bigrams, and trigrams.
+    """
+
+    def __init__(
+        self,
+        max_ngram: int = 3,
+        length_alpha: float = 0.5,
+    ):
+        if max_ngram < 1:
+            raise ValueError("max_ngram must be >= 1")
+        if length_alpha < 0:
+            raise ValueError("length_alpha must be >= 0")
+
+        self.max_ngram = max_ngram
+        self.length_alpha = length_alpha
+
+    def _features(self, candidate):
+        morphemes = candidate.morphemes
+        features = set()
+
+        for n in range(1, self.max_ngram + 1):
+            for i in range(len(morphemes) - n + 1):
+                features.add((n, tuple(morphemes[i:i + n])))
+
+        return features
+
+    def select(
+        self,
+        pool,
+        size,
+        *,
+        rng,
+        model=None,
+        morpheme_vocab=None,
+        label_vocab=None,
+        selected=(),
+    ):
+        _validate(pool, size)
+
+        if size == 0:
+            return []
+
+        if not selected:
+            return RandomSampling().select(
+                pool, size, rng=rng
+            )
+
+        remaining = list(pool)
+        rng.shuffle(remaining)
+
+        selected_features = [
+            self._features(ex) for ex in selected
+        ]
+        pool_features = [
+            self._features(ex) for ex in remaining
+        ]
+
+        # Frequency in the already annotated examples.
+        counts = Counter(
+            feature
+            for features in selected_features
+            for feature in features
+        )
+
+        # Document frequency in the unlabeled pool.
+        df = Counter(
+            feature
+            for features in pool_features
+            for feature in features
+        )
+
+        def score(features, length):
+            if not features:
+                return 0.0
+
+            gain = sum(
+                math.log1p(df[f]) / math.sqrt(1 + counts[f])
+                for f in features
+            )
+
+            return gain / max(1, length) ** self.length_alpha
+
+        acquired = []
+
+        for _ in range(size):
+            index = max(
+                range(len(remaining)),
+                key=lambda i: score(
+                    pool_features[i],
+                    len(remaining[i].morphemes),
+                ),
+            )
+
+            candidate = remaining.pop(index)
+            features = pool_features.pop(index)
+            acquired.append(candidate.id)
+
+            # Update coverage after every acquired utterance.
+            counts.update(features)
+
+        return acquired
+
+
 STRATEGIES = {
     "random": RandomSampling,
     "entropy": EntropySampling,
     "diversity": DiversitySampling,
     "morph_coverage": MorphologyCoverageSampling,
+    "contextual_morph_coverage": ContextualMorphologyCoverageSampling,
 }
