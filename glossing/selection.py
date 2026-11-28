@@ -198,6 +198,9 @@ class ContextualMorphologyCoverageSampling:
 
         return features
 
+    def _feature_weight(self, feature, document_frequency):
+        return 1.0
+
     def select(
         self,
         pool,
@@ -248,7 +251,7 @@ class ContextualMorphologyCoverageSampling:
                 return 0.0
 
             gain = sum(
-                math.log1p(df[f]) / math.sqrt(1 + counts[f])
+                self._feature_weight(f, df[f]) * math.log1p(df[f]) / math.sqrt(1 + counts[f])
                 for f in features
             )
 
@@ -275,10 +278,19 @@ class ContextualMorphologyCoverageSampling:
         return acquired
 
 
+class WeightedContextualMorphologyCoverageSampling(ContextualMorphologyCoverageSampling):
+    """Discount higher-order contexts and features occurring once in the pool."""
+
+    def _feature_weight(self, feature, document_frequency):
+        ngram_weight = {1: 1.0, 2: 0.5, 3: 0.25}.get(feature[0], 0.0)
+        return ngram_weight * (0.25 if document_frequency == 1 else 1.0)
+
+
 STRATEGIES = {
     "random": RandomSampling,
     "entropy": EntropySampling,
     "diversity": DiversitySampling,
     "morph_coverage": MorphologyCoverageSampling,
     "contextual_morph_coverage": ContextualMorphologyCoverageSampling,
+    "weighted_contextual_morph_coverage": WeightedContextualMorphologyCoverageSampling,
 }
