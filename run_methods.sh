@@ -48,7 +48,7 @@ STEP_SIZE=100
 INITIAL_SIZE=""
 ROUNDS=5
 SEEDS=(42)
-METHODS=(random entropy diversity morph_coverage)
+METHODS=(contextual_morph_coverage)
 OUTPUT_ROOT=""
 PYTHON="$PROJECT_ROOT/venv/bin/python"
 DRY_RUN=false
@@ -81,7 +81,7 @@ done
 [[ ${#METHODS[@]} -gt 0 && ${#SEEDS[@]} -gt 0 ]] || fail "Supply at least one method and seed"
 seen=" "
 for method in "${METHODS[@]}"; do
-    case "$method" in random|entropy|diversity|morph_coverage) ;; *) fail "Unknown method: $method" ;; esac
+    case "$method" in random|entropy|diversity|morph_coverage|contextual_morph_coverage|weighted_contextual_morph_coverage) ;; *) fail "Unknown method: $method" ;; esac
     [[ "$seen" != *" $method "* ]] || fail "Duplicate method: $method"
     seen+="$method "
 done

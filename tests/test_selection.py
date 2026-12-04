@@ -10,7 +10,7 @@ import torch
 from glossing.model import LinearChainCRF
 from glossing.selection import (
     Candidate, DiversitySampling, EntropySampling, MorphologyCoverageSampling,
-    RandomSampling, STRATEGIES,
+    RandomSampling, STRATEGIES, WeightedContextualMorphologyCoverageSampling,
 )
 from glossing.train import run
 
@@ -26,6 +26,18 @@ class FixedTagger(torch.nn.Module):
 
 
 class SelectionTests(unittest.TestCase):
+    def test_weighted_contextual_discounts_long_and_singleton_features(self):
+        sampler = WeightedContextualMorphologyCoverageSampling()
+        self.assertEqual(sampler._feature_weight((1, ('a',)), 2), 1.0)
+        self.assertEqual(sampler._feature_weight((2, ('a', 'b')), 2), 0.5)
+        self.assertEqual(sampler._feature_weight((3, ('a', 'b', 'c')), 2), 0.25)
+        self.assertEqual(sampler._feature_weight((3, ('a', 'b', 'c')), 1), 0.0625)
+        pool = [Candidate('rare', ('rare',)), Candidate('shared1', ('shared',)),
+                Candidate('shared2', ('shared',))]
+        chosen = sampler.select(pool, 1, rng=random.Random(4),
+                                selected=(Candidate('seed', ('old',)),))
+        self.assertIn(chosen[0], {'shared1', 'shared2'})
+
     def test_shared_random_start_validation_and_reproducibility(self):
         pool = [Candidate(str(i), (f'm{i}',)) for i in range(8)]
         initial = RandomSampling().select(pool, 3, rng=random.Random(12))
