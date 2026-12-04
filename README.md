@@ -2,7 +2,7 @@
 
 # Morphological Glossing
 
-A morpheme-only baseline for grammatical glossing of Nyangbo data from SIGMORPHON 2023, with random data acquisition and retraining.
+A morpheme-only baseline for grammatical glossing of Nyangbo data from SIGMORPHON 2023, with configurable data acquisition and retraining.
 
 The model uses **64-dimensional morpheme embeddings → one-layer BiLSTM (128 hidden units per direction) → CRF**, inspired by [Shimoji (2026)](https://arxiv.org/html/2607.13372v1#S3.SS3). It requires segmented input, uses no POS features, and maps lexical glosses to `LEX`.
 
@@ -23,6 +23,38 @@ Defaults: local Nyangbo uncovered track-2 train/dev files, Adam (`lr=0.001`), ba
 
 The best checkpoint is selected by **dev grammatical-gloss accuracy**, excluding gold `LEX` positions. Overall accuracy includes `LEX`; unseen dev labels count as errors.
 
+## Acquisition strategies
+
+Run all four strategies sequentially with shared settings using `bash run_methods.sh`:
+
+```sh
+bash run_methods.sh --step-size 50 --initial-size 50 --rounds 10 \
+  --epochs 40 --seeds "42 123 456" --output-root runs/compare_step50
+```
+
+Each run is saved under `OUTPUT_ROOT/METHOD/seed_N`. The initial size defaults to the step size; both count utterances. Use `--methods "random entropy"` to run a subset and `--dry-run` to preview commands without starting training. Additional model, dataset, and training options are listed by `bash run_methods.sh --help`. The script stops on failure and checks all output destinations before starting, refusing to overwrite nonempty run directories. Paths are resolved relative to the repository root.
+
+Choose a strategy with `--strategy random|entropy|diversity|morph_coverage`:
+
+- `random` (default): sample utterances uniformly without replacement.
+- `entropy`: select the highest mean morpheme-level entropy, using exact CRF marginals including transitions. Averaging avoids automatically favoring longer utterances. Based on [Settles & Craven (2008)](https://aclanthology.org/D08-1112/).
+- `diversity`: represent utterances with TF–IDF over morpheme types and within-morpheme character 2–4-grams. Greedily choose the utterance farthest from its nearest annotated or newly acquired example, using cosine distance. Adapts the core-set idea of [Sener & Savarese (2018)](https://arxiv.org/abs/1708.00489) to surface features; unseen forms remain distinguishable despite sharing the model's `<UNK>` embedding.
+- `morph_coverage`: a custom morphology-aware heuristic. Each distinct morpheme receives `log(1 + pool document frequency) / (1 + annotated token count)`; average these weights per utterance. This favors forms useful across multiple pool utterances that have little annotated coverage. Update annotated counts after each choice to reduce batch repetition. Ambiguity weighting is left for a later extension.
+- `contextual_morph_coverage`: covers morpheme unigrams, bigrams, and trigrams, weighting features by pool frequency and existing annotated coverage.
+- `weighted_contextual_morph_coverage`: the same contextual selector with weights 1.0, 0.5, and 0.25 for unigrams, bigrams, and trigrams, respectively; features appearing in only one remaining-pool utterance receive an additional 0.25 multiplier. Pool frequencies are recalculated each acquisition round. This is an experimental heuristic and uses no pool labels.
+
+All strategies start with the same random sample for a given seed. Later rounds use only remaining-pool inputs and previously selected inputs for acquisition; no pool gold labels, dev labels, or evaluation ambiguity statistics are passed to the selectors. Diversity fits TF–IDF on selected inputs plus remaining-pool inputs. Pool document frequencies for morphology coverage are fixed for each round. Ties use the seeded RNG.
+
+For example, run entropy acquisition with:
+
+```sh
+venv/bin/python -m glossing.train \
+  --strategy entropy --initial-size 100 --acquisition-size 100 --rounds 5 \
+  --seed 42 --output runs/entropy_five_rounds
+```
+
+Compare strategies over several seeds and both utterance and morpheme annotation budgets. Uncertainty covers only labels learned so far; it cannot directly measure uncertainty over unseen gloss classes. Morphology coverage uses surface forms and does not infer affix roles or recover word/clitic boundaries discarded by the reader.
+
 ## Results
 
 The output folder contains:
@@ -35,6 +67,10 @@ The output folder contains:
 Plots update automatically after each round. Add future acquisition strategies in `glossing/selection.py`.
 
 ## Analysis and tests
+
+[multi_seed_comparison.ipynb](multi_seed_comparison.ipynb) evaluates completed experiments produced by `run_methods.sh`. Set `EXPERIMENT_ROOT` in its first cell, optionally specify the expected seeds, and run all cells after training finishes. It requires every requested method/seed run to be complete, then reports matched-seed means and sample SDs, curves on utterance and morpheme budgets, equal-budget tables, shared-interval AULC, target-accuracy budgets, and paired seed-level statistical tests with Holm correction. Outputs go to the experiment's `comparison/` directory. With three seeds the smallest two-sided exact sign-flip p-value is 0.25, so the repetitions describe variability but cannot establish significance at 0.05 using that test.
+
+[method_comparison.ipynb](method_comparison.ipynb) compares saved acquisition runs without retraining. Configure run paths in its first cell, then run all cells with the project virtual environment. It plots dev metrics against both utterance and morpheme budgets, compares equal-budget scores, shared-interval AULC, target-accuracy budgets, and epoch curves. It supports partial runs and reconstructs missing legacy metrics from saved checkpoints. CSV tables, PNG plots, and reconstruction caches go to the configured comparison output directory; original runs are left untouched. Statistical sections add utterance-paired randomization tests, paired bootstrap 95% confidence intervals, and Holm-adjusted p-values at one shared budget. Matched multi-seed runs also support paired normalized-AULC tests; one-seed comparisons withhold seed-level p-values. Dev-set inference is explicitly exploratory.
 
 [data_analysis.ipynb](data_analysis.ipynb) explores label normalization, class distributions, and ambiguous morphemes. Outputs go to `data/classes/` and `figures/`. Project notes: [Overleaf report](https://www.overleaf.com/read/jbnhcfxynjbs#91bde9).
 

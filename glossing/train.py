@@ -157,7 +157,10 @@ def run(args):
         if not size:
             break
         pool = [Candidate(ex.id, ex.morphemes) for ex in remaining.values()]
-        acquired = selector.select(pool, size, rng=rng, model=model, morpheme_vocab=morpheme_vocab, label_vocab=label_vocab)
+        acquired = selector.select(
+            pool, size, rng=rng, model=model, morpheme_vocab=morpheme_vocab,
+            label_vocab=label_vocab,
+            selected=tuple(Candidate(ex.id, ex.morphemes) for ex in selected))
         if len(acquired) != size or len(set(acquired)) != size or not set(acquired) <= remaining.keys():
             raise ValueError("Strategy must return the requested number of distinct IDs from the pool")
         selected.extend(remaining.pop(id_) for id_ in acquired)
