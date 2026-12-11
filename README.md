@@ -1,162 +1,158 @@
-[README.md of the project was generated using the GPT-6.1 Sol through Codex]
+[README.md of the project was generated using the GPT-6.2 Sol through Codex]
 
-# Morphological Glossing
+# Morphology-Aware Active Learning for Interlinear Glossing
 
-A morpheme-only baseline for grammatical glossing of Nyangbo data from SIGMORPHON 2023, with configurable data acquisition and retraining.
+This project compares strategies for choosing which utterances to annotate
+for low-resource grammatical glossing. It uses pre-segmented Nyangbo data
+from the [SIGMORPHON 2023 Shared Task on Interlinear Glossing](https://aclanthology.org/2023.sigmorphon-1.20/).
+The model uses 64-dimensional morpheme embeddings, a one-layer BiLSTM with
+128 hidden units per direction, and a CRF output layer. The loader maps purely
+lexical glosses to a shared `LEX` class.
 
-The model uses **64-dimensional morpheme embeddings → one-layer BiLSTM (128 hidden units per direction) → CRF**, inspired by [Shimoji (2026)](https://arxiv.org/html/2607.13372v1#S3.SS3). It requires segmented input, uses no POS features, and maps lexical glosses to `LEX`.
+## Setup
 
-## Training
+From the repository root, create a Python 3.10+ environment and install the
+training dependencies.
 
-Run from the repository root using Python 3.10+ and the project virtual environment:
-
-```sh
+```bash
+python3 -m venv venv
 venv/bin/python -m pip install -r requirements.txt
-venv/bin/python -m glossing.train \
-  --initial-size 100 --acquisition-size 100 --rounds 5 \
-  --seed 42 --output runs/random_five_rounds
 ```
 
-This samples whole utterances without replacement and trains on 100, 200, 300, 400, then 500 utterances. Each round trains **from scratch on the cumulative selected set**. This is an offline simulation using existing annotations; dev remains fixed and test data is not used.
+For the analysis notebooks, also install:
 
-Defaults: local Nyangbo uncovered track-2 train/dev files, Adam (`lr=0.001`), batch size 16, and 40 epochs. Override data paths with `--train PATH --dev PATH`; see `--help` for all options. Use a new output directory for each run.
+```bash
+venv/bin/python -m pip install 'numpy>=2' pandas jupyterlab
+```
 
-The best checkpoint is selected by **dev grammatical-gloss accuracy**, excluding gold `LEX` positions. Overall accuracy includes `LEX`; unseen dev labels count as errors.
+Place the uncovered Track 2 Nyangbo files `nyb-train-track2-uncovered`,
+`nyb-dev-track2-uncovered`, and `nyb-test-track2-uncovered` under
+`data/raw_sigmorphon 2023glossingST main data_v2-Nyangbo/`. The project splits
+contain 1,670 training, 263 development, and 263 test utterances. For alternate
+training or development files, use `--train PATH` and `--dev PATH`. Git ignores
+local data, run outputs, and generated figures.
+
+## Reproduce the main experiment
+
+The five strategies use the same initial sample of 50 utterances for each
+seed. Each acquisition round adds 25 utterances without replacement. This
+gives 19 training rounds per run, spanning 50 to 500 selected utterances. The
+model trains from scratch on the cumulative labeled set at each round, using
+Adam with a learning rate of 0.001, a batch size of 16, and 40 epochs. Each round
+retains the checkpoint with the highest development grammatical accuracy.
+
+```bash
+for method in random entropy diversity contextual_morph_coverage_linear contextual_morph_coverage; do
+  for seed in 42 123 456 789 1011; do
+    venv/bin/python -m glossing.train \
+      --strategy "$method" --seed "$seed" \
+      --initial-size 50 --acquisition-size 25 --rounds 19 \
+      --device cpu --threads 1 \
+      --output "runs/report_reproduction/$method/seed_$seed" || exit 1
+  done
+done
+```
+
+Use a new output root for repeat runs. The training command checks that each
+output directory is empty before writing. Run `venv/bin/python -m glossing.train
+--help` for the supported options.
+
+### Held-out evaluation
+
+Evaluate the 500-utterance checkpoints after completing training. The
+following command configures the [evaluation script](scripts/evaluate_final_test.py)
+for the five methods and the output root above.
+
+```bash
+venv/bin/python - --seeds 42 123 456 789 1011 \
+  --output runs/report_reproduction/final_test_500 <<'PY'
+from scripts import evaluate_final_test as evaluator
+
+evaluator.EXPERIMENT = evaluator.ROOT / "runs/report_reproduction"
+evaluator.METHODS = (
+    "random",
+    "entropy",
+    "diversity",
+    "contextual_morph_coverage_linear",
+    "contextual_morph_coverage",
+)
+evaluator.main()
+PY
+```
 
 ## Acquisition strategies
 
-Run all four strategies sequentially with shared settings using `bash run_methods.sh`:
+| Strategy name | Selection rule |
+| --- | --- |
+| `random` | Sample uniformly from the remaining pool. This is the baseline. |
+| `entropy` | Select utterances with the highest mean morpheme-level entropy, computed from the CRF marginals. |
+| `diversity` | Represent utterances with TF–IDF over morpheme forms and within-morpheme character 2–4-grams. Greedily select the utterance farthest from its nearest selected neighbor by cosine distance. |
+| `morph_coverage` | Sum `log(1 + pool utterance count) / (1 + selected token count)` over distinct morpheme forms and divide by the square root of the number of forms. |
+| `contextual_morph_coverage_linear` | Sum `pool utterance count / (1 + selected utterance count)` over distinct morpheme unigrams, bigrams, and trigrams, then divide by utterance length. |
+| `contextual_morph_coverage` | Sum `log(1 + pool utterance count) / sqrt(1 + selected utterance count)` over the same features, then divide by the square root of utterance length. |
+| `contextual_morph_coverage_full_length` | Use contextual coverage's feature scores and divide by full utterance length. |
+| `weighted_contextual_morph_coverage` | Use contextual coverage with weights of 1, 0.5, and 0.25 for unigrams, bigrams, and trigrams. Features found in one pool utterance receive an additional factor of 0.25. |
+| `weighted_contextual_morph_coverage_full_length` | Use the weighted contextual scores and divide by full utterance length. |
 
-```sh
-bash run_methods.sh --step-size 50 --initial-size 50 --rounds 10 \
-  --epochs 40 --seeds "42 123 456" --output-root runs/compare_step50
-```
+Contextual methods count each feature once per utterance. Pool counts stay
+fixed within an acquisition batch. Selected-set counts update after each
+pick. Utterance length is measured in morpheme tokens. The selectors operate
+on the segmented inputs, and gold glosses become available after selection.
 
-Each run is saved under `OUTPUT_ROOT/METHOD/seed_N`. The initial size defaults to the step size; both count utterances. Use `--methods "random entropy"` to run a subset and `--dry-run` to preview commands without starting training. Additional model, dataset, and training options are listed by `bash run_methods.sh --help`. The script stops on failure and checks all output destinations before starting, refusing to overwrite nonempty run directories. Paths are resolved relative to the repository root.
+## Results and analysis
 
-Choose a strategy with `--strategy random|entropy|diversity|morph_coverage`:
+The main comparison uses selected utterances as the annotation budget.
+Contextual coverage reached the highest development AULC for grammatical
+accuracy (0.660) and grammatical macro-F1 (0.409). At 500 utterances,
+linear contextual coverage achieved the highest mean test grammatical
+accuracy (73.0%), and diversity achieved the highest test grammatical
+macro-F1 (53.3 on a 0–100 scale) and overall accuracy (85.8%).
 
-- `random` (default): sample utterances uniformly without replacement.
-- `entropy`: select the highest mean morpheme-level entropy, using exact CRF marginals including transitions. Averaging avoids automatically favoring longer utterances. Based on [Settles & Craven (2008)](https://aclanthology.org/D08-1112/).
-- `diversity`: represent utterances with TF–IDF over morpheme types and within-morpheme character 2–4-grams. Greedily choose the utterance farthest from its nearest annotated or newly acquired example, using cosine distance. Adapts the core-set idea of [Sener & Savarese (2018)](https://arxiv.org/abs/1708.00489) to surface features; unseen forms remain distinguishable despite sharing the model's `<UNK>` embedding.
-- `morph_coverage`: a custom morphology-aware heuristic. Each distinct morpheme receives `log(1 + pool document frequency) / (1 + annotated token count)`; average these weights per utterance. This favors forms useful across multiple pool utterances that have little annotated coverage. Update annotated counts after each choice to reduce batch repetition. Ambiguity weighting is left for a later extension.
-- `contextual_morph_coverage`: covers morpheme unigrams, bigrams, and trigrams, weighting features by pool frequency and existing annotated coverage.
-- `weighted_contextual_morph_coverage`: the same contextual selector with weights 1.0, 0.5, and 0.25 for unigrams, bigrams, and trigrams, respectively; features appearing in only one remaining-pool utterance receive an additional 0.25 multiplier. Pool frequencies are recalculated each acquisition round. This is an experimental heuristic and uses no pool labels.
+- [Report figures and tables](report_figures.ipynb) reads the archived runs
+  under `runs/compare_step25_seed42/`. It shows development curves by
+  utterance and morpheme budget, and compares the weighted variants with
+  random sampling in a separate appendix analysis.
+- [Multi-seed comparison](multi_seed_comparison.ipynb) summarizes development
+  runs. For a fresh rerun, set `EXPERIMENT_ROOT`, `EXPORT_DIR`, `METHODS`, and
+  `EXPECTED_SEEDS` in the first cell.
+- [Single-run comparison](method_comparison.ipynb) compares selected saved
+  runs and supports partial experiments.
+- [Data analysis](data_analysis.ipynb) describes the training-set label
+  normalization, class frequencies, and ambiguous morpheme forms.
+- [Baseline evaluation](baseline_evaluation.ipynb) and
+  [baseline stability](baseline_stability.ipynb) cover the earlier random
+  sampling experiments.
 
-All strategies start with the same random sample for a given seed. Later rounds use only remaining-pool inputs and previously selected inputs for acquisition; no pool gold labels, dev labels, or evaluation ambiguity statistics are passed to the selectors. Diversity fits TF–IDF on selected inputs plus remaining-pool inputs. Pool document frequencies for morphology coverage are fixed for each round. Ties use the seeded RNG.
+Each training run writes `results.json` with its configuration, acquisition
+order, and development metrics. The `round_*/` directories contain the selected
+checkpoint, epoch metrics, and development predictions. Held-out evaluation
+writes per-seed metrics, predictions, and summary CSV files under the requested
+output path.
 
-For example, run entropy acquisition with:
+### Metrics
 
-```sh
-venv/bin/python -m glossing.train \
-  --strategy entropy --initial-size 100 --acquisition-size 100 --rounds 5 \
-  --seed 42 --output runs/entropy_five_rounds
-```
+- **Grammatical accuracy** measures correct predictions at positions whose
+  gold gloss is grammatical. **Overall accuracy** includes `LEX` positions.
+- **Grammatical macro-F1** averages F1 over the grammatical labels present in
+  the gold evaluation split. Predicting a grammatical label at a gold
+  `LEX` position counts as a false positive for that label.
+- **Normalized area under the learning curve (AULC)** is the trapezoidal area
+  divided by the budget interval's width. Compare scores over a shared
+  interval. The main table uses 50–500 utterances.
+- **Pair coverage** counts distinct morpheme form–grammatical gloss pairs in
+  the selected training set, excluding `LEX`. The notebook also reports mean
+  morpheme tokens per selected utterance.
 
-Compare strategies over several seeds and both utterance and morpheme annotation budgets. Uncertainty covers only labels learned so far; it cannot directly measure uncertainty over unseen gloss classes. Morphology coverage uses surface forms and does not infer affix roles or recover word/clitic boundaries discarded by the reader.
+Saved runs also include ambiguous-form accuracy, confidence-weighted error,
+Brier scores, and per-label metrics for exploratory analysis. The
+development and test data use the same gold-based conventions above.
 
-## Results
+## Tests
 
-The output folder contains:
-
-- `results.json`: configuration, selected examples, and metrics across rounds.
-- `acquisition_curve.png`: dev accuracy versus selected utterances at each round's best checkpoint.
-- `learning_curves.png`: epoch curves for loss and both dev accuracies, colored by round.
-- `round_*/`: checkpoint (`best.pt`), epoch metrics (`metrics.json`), predictions (`dev_predictions.json`), and a round-specific plot (`training.png`).
-
-Plots update automatically after each round. Add future acquisition strategies in `glossing/selection.py`.
-
-## Analysis and tests
-
-[multi_seed_comparison.ipynb](multi_seed_comparison.ipynb) evaluates completed experiments produced by `run_methods.sh`. Set `EXPERIMENT_ROOT` in its first cell, optionally specify the expected seeds, and run all cells after training finishes. It requires every requested method/seed run to be complete, then reports matched-seed means and sample SDs, curves on utterance and morpheme budgets, equal-budget tables, shared-interval AULC, target-accuracy budgets, and paired seed-level statistical tests with Holm correction. Outputs go to the experiment's `comparison/` directory. With three seeds the smallest two-sided exact sign-flip p-value is 0.25, so the repetitions describe variability but cannot establish significance at 0.05 using that test.
-
-[method_comparison.ipynb](method_comparison.ipynb) compares saved acquisition runs without retraining. Configure run paths in its first cell, then run all cells with the project virtual environment. It plots dev metrics against both utterance and morpheme budgets, compares equal-budget scores, shared-interval AULC, target-accuracy budgets, and epoch curves. It supports partial runs and reconstructs missing legacy metrics from saved checkpoints. CSV tables, PNG plots, and reconstruction caches go to the configured comparison output directory; original runs are left untouched. Statistical sections add utterance-paired randomization tests, paired bootstrap 95% confidence intervals, and Holm-adjusted p-values at one shared budget. Matched multi-seed runs also support paired normalized-AULC tests; one-seed comparisons withhold seed-level p-values. Dev-set inference is explicitly exploratory.
-
-[data_analysis.ipynb](data_analysis.ipynb) explores label normalization, class distributions, and ambiguous morphemes. Outputs go to `data/classes/` and `figures/`. Project notes: [Overleaf report](https://www.overleaf.com/read/jbnhcfxynjbs#91bde9).
-
-[baseline_evaluation.ipynb](baseline_evaluation.ipynb) evaluates the saved `runs/random_100_full` baseline: per-round accuracy and macro-F1, ambiguous-morpheme accuracy, CRF confidence-weighted error, training plots, annotation-budget thresholds, and final dev errors by label. It includes learning curves and raw/normalized areas on both utterance and morpheme budgets. Macro-F1 averages over fixed gold-supported dev classes; grammatical F1 excludes `LEX` from the class average while retaining all positions in confusion counts. Saved checkpoints supply forward–backward marginals for confidence analysis, with predictions verified against the saved outputs. No retraining or test data is needed; tables and figures are exported to the run's `evaluation/` folder. Run it with the project virtual environment; it also uses pandas and IPython, as does the data-analysis notebook.
-
-[baseline_stability.ipynb](baseline_stability.ipynb) launches three full baseline repetitions with distinct random seeds recorded in a persistent manifest. Run all cells with the project virtual environment to train, evaluate all eight metrics, and compare individual learning curves, means, sample standard deviations, threshold budgets, and AULC on shared budget intervals. Defaults match `random_100_full`; completed runs are reused, partial runs are preserved, and logs, timings, and comparisons are saved under `runs/random_100_three_seeds/`. Three seeds provide an initial estimate of sensitivity, rather than proof of stability.
-
-Run the baseline tests with:
-
-```sh
+```bash
 venv/bin/python -m unittest discover -s tests -v
 ```
 
-## Evaluation metrics
+## AI assistance
 
-Every epoch and each round's best checkpoint now report the following. Checkpoint
-selection still uses grammatical accuracy. All labels refer to the existing
-normalization, including the collapse of lexical translations to `LEX`.
-
-| JSON field | Definition | Better |
-| --- | --- | --- |
-| `all_token_accuracy` | Exact correct labels / all morpheme tokens, including `LEX` | Higher |
-| `accuracy` | Exact correct labels / gold non-`LEX` morpheme tokens | Higher |
-| `macro_f1` | Mean per-label F1 over labels supported by the evaluation split, including `LEX` | Higher |
-| `grammatical_macro_f1` | Mean per-label F1 over gold-supported grammatical labels | Higher |
-| `ambiguous_accuracy` | Accuracy at positions with an ambiguous morpheme form, including `LEX` | Higher |
-| `ambiguous_grammatical_accuracy` | Accuracy at ambiguous positions whose gold label is grammatical | Higher |
-| `confidence_weighted_error` | Mean of `confidence * (predicted != gold)` across all positions | Lower |
-| `grammatical_confidence_weighted_error` | Same error measure on gold grammatical positions | Lower |
-| `brier_score` | Mean multiclass squared probability error, summed over labels (range 0–2) | Lower |
-| `grammatical_brier_score` | Same Brier score on gold grammatical positions | Lower |
-
-`per_label` contains precision, recall, F1 and support. A label's F1 is
-`2 * TP / (gold_count + predicted_count)`. Grammatical precision includes false
-positives on gold `LEX` positions. The macro-F1 label set stays fixed across
-rounds because it comes from the fixed evaluation split, rather than the changing
-model vocabulary. A supported label absent from training has F1 zero; its tokens
-also count as accuracy errors. Empty evaluation subsets have JSON `null` scores
-and zero support, rather than an invented accuracy of zero.
-
-**Ambiguity.** A form is ambiguous if it has at least two distinct normalized
-labels in the full training split. This fixed reference makes rounds comparable;
-lexical meanings collapsed into the same `LEX` label do not create ambiguity.
-The reference is used only for evaluation, never for vocabulary building,
-training or acquisition scoring. It uses no dev/test annotations. Its forms are
-saved in `results.json` and checkpoints as `evaluation_ambiguous_morphemes`
-(`evaluation.ambiguous_morphemes` in results). When calling `evaluate()` directly,
-pass the reference with `ambiguous_morphemes=...`; omission evaluates an empty
-ambiguous subset.
-
-**Confidence.** Forward/backward inference calculates the CRF token marginals
-`P(y_t = label | entire input)`, including transitions and boundary scores.
-Confidence is the marginal of the label assigned by Viterbi decoding; this need
-not be the largest marginal. Padding never contributes. The prediction files
-include aligned arrays `confidence`, `gold_probability`, `brier`, and `ambiguous`.
-The `confidence` array can be thresholded to flag predictions for manual review;
-this records probabilities but does not implement an acquisition strategy.
-
-Confidence-weighted error implements the intended larger penalty for confident
-mistakes, but should be interpreted alongside accuracy: low confidence everywhere
-can reduce it. The Brier score also evaluates the full probability distribution:
-`sum_k (p_k - 1[k == gold])**2`. An unseen gold label receives probability zero
-while still contributing its gold indicator to this sum. CRF probabilities are
-model confidence estimates; they are not guaranteed to be calibrated.
-
-**Active learning curves.** In addition to the original plots, each run produces
-`acquisition_metrics_selected_count.png` and
-`acquisition_metrics_selected_morphemes.png`, covering the table's metrics except
-all-label macro-F1. Each plots dev metrics at the checkpoint selected by
-grammatical accuracy against cumulative utterance or morpheme count, including
-the initial training set. These counts are annotation-cost proxies, not measured
-human annotation time.
-
-`results.json` contains `learning_curve_summary` for both budgets. For observed
-budgets `b_0, ..., b_n`, trapezoidal AULC is
-`sum_i (b_i - b_(i-1)) * (score_i + score_(i-1)) / 2`.
-`normalized_area` divides this by `b_n - b_0`; it has the metric's original scale.
-Areas cover only the observed interval, without extrapolating to zero budget.
-One-round runs or metrics with any undefined round have `null` areas. Compare
-strategies over the same budget interval with the same evaluation/ambiguity
-reference; this is particularly important when strategies select different
-utterance lengths. Loss curves retain their lower-is-better direction.
-
-References:
-
-- Ginn et al. (2023), [Findings of the SIGMORPHON 2023 Shared Task on Interlinear Glossing](https://aclanthology.org/2023.sigmorphon-1.20/): morpheme and word accuracy. Our grammatical-only accuracy and `LEX`-collapsed overall score are task-specific variants, not full lexical-gloss accuracy.
-- Opitz and Burst (2019), [Macro F1 and Macro F1](https://arxiv.org/abs/1911.03347): specifies distinctions between macro-F1 definitions; here we average per-class F1.
-- Brier (1950), [Verification of Forecasts Expressed in Terms of Probability](https://journals.ametsoc.org/view/journals/mwre/78/1/1520-0493_1950_078_0001_vofeit_2_0_co_2.xml): probability forecast scoring.
-- Settles and Craven (2008), [An Analysis of Active Learning Strategies for Sequence Labeling Tasks](https://aclanthology.org/D08-1112/): learning curves and their area for comparing acquisition strategies. Our implementation uses the explicitly defined observed-budget, trapezoidal convention above.
+Codex with GPT-6.1 Sol assisted with an earlier version of this README.
