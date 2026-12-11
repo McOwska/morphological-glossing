@@ -9,7 +9,8 @@ import torch
 
 from glossing.model import LinearChainCRF
 from glossing.selection import (
-    Candidate, DiversitySampling, EntropySampling, MorphologyCoverageSampling,
+    Candidate, DiversitySampling, EntropySampling,
+    LinearContextualMorphologyCoverageSampling, MorphologyCoverageSampling,
     RandomSampling, STRATEGIES, WeightedContextualMorphologyCoverageSampling,
 )
 from glossing.train import run
@@ -26,6 +27,18 @@ class FixedTagger(torch.nn.Module):
 
 
 class SelectionTests(unittest.TestCase):
+    def test_linear_contextual_uses_raw_counts_and_full_length(self):
+        sampler = LinearContextualMorphologyCoverageSampling(max_ngram=1)
+        self.assertEqual(sampler._feature_score((1, ('common',)), 4, 1), 2.0)
+        pool = [
+            Candidate('repeated', ('common', 'common')),
+            Candidate('short', ('rare',)),
+            Candidate('mixed', ('common', 'covered')),
+        ]
+        selected = (Candidate('seed', ('common', 'covered')),)
+        chosen = sampler.select(pool, 1, rng=random.Random(4), selected=selected)
+        self.assertEqual(chosen, ['short'])
+
     def test_weighted_contextual_discounts_long_and_singleton_features(self):
         sampler = WeightedContextualMorphologyCoverageSampling()
         self.assertEqual(sampler._feature_weight((1, ('a',)), 2), 1.0)

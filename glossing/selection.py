@@ -5,6 +5,7 @@ All strategies use random sampling until an initial annotated set is available.
 """
 from collections import Counter
 from dataclasses import dataclass
+from functools import partial
 import math
 import random
 from typing import Protocol
@@ -201,6 +202,10 @@ class ContextualMorphologyCoverageSampling:
     def _feature_weight(self, feature, document_frequency):
         return 1.0
 
+    def _feature_score(self, feature, document_frequency, selected_count):
+        weight = self._feature_weight(feature, document_frequency)
+        return weight * math.log1p(document_frequency) / math.sqrt(1 + selected_count)
+
     def select(
         self,
         pool,
@@ -251,7 +256,7 @@ class ContextualMorphologyCoverageSampling:
                 return 0.0
 
             gain = sum(
-                self._feature_weight(f, df[f]) * math.log1p(df[f]) / math.sqrt(1 + counts[f])
+                self._feature_score(f, df[f], counts[f])
                 for f in features
             )
 
@@ -278,6 +283,16 @@ class ContextualMorphologyCoverageSampling:
         return acquired
 
 
+class LinearContextualMorphologyCoverageSampling(ContextualMorphologyCoverageSampling):
+    """Use raw pool frequency and linear penalties for coverage and length."""
+
+    def __init__(self, max_ngram: int = 3):
+        super().__init__(max_ngram=max_ngram, length_alpha=1.0)
+
+    def _feature_score(self, feature, document_frequency, selected_count):
+        return document_frequency / (1 + selected_count)
+
+
 class WeightedContextualMorphologyCoverageSampling(ContextualMorphologyCoverageSampling):
     """Discount higher-order contexts and features occurring once in the pool."""
 
@@ -292,5 +307,12 @@ STRATEGIES = {
     "diversity": DiversitySampling,
     "morph_coverage": MorphologyCoverageSampling,
     "contextual_morph_coverage": ContextualMorphologyCoverageSampling,
+    "contextual_morph_coverage_linear": LinearContextualMorphologyCoverageSampling,
+    "contextual_morph_coverage_full_length": partial(
+        ContextualMorphologyCoverageSampling, length_alpha=1.0
+    ),
     "weighted_contextual_morph_coverage": WeightedContextualMorphologyCoverageSampling,
+    "weighted_contextual_morph_coverage_full_length": partial(
+        WeightedContextualMorphologyCoverageSampling, length_alpha=1.0
+    ),
 }
